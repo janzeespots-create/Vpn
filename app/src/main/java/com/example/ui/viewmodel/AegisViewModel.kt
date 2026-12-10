@@ -6,6 +6,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.data.local.AegisLocalRepository
 import com.example.data.local.DiagnosticLogEntity
+import com.example.data.local.PinnedUsServerConfig
 import com.example.data.local.UserSettings
 import com.example.data.local.VpnServerEntity
 import com.example.data.network.AegisApiClientFactory
@@ -178,7 +179,9 @@ class AegisViewModel(
             preferredCountryCode = core.profile.preferredCountryCode
         )
 
-        val selected = allOperational.firstOrNull { it.id == conn.selectedId }
+        val effectiveSelectedId = conn.selectedId ?: core.profile.selectedServerId
+        val selected = allOperational.firstOrNull { it.id == effectiveSelectedId }
+            ?: allOperational.firstOrNull { it.id == PinnedUsServerConfig.PINNED_US_SERVER_ID }
             ?: smart.recommended
             ?: allOperational.firstOrNull()
 
@@ -218,7 +221,28 @@ class AegisViewModel(
                 _devicePublicKey.value = pubKey
             }
 
-            // Auto-provision a real operational WireGuard node on first launch so 1-tap Connect works immediately
+            val savedSettings = runCatching { repository.userSettings.first() }.getOrDefault(UserSettings())
+            if (!savedSettings.selectedServerId.isNullOrBlank()) {
+                _selectedServerId.value = savedSettings.selectedServerId
+            }
+
+            // 1. Always seed the build-time Pinned United States WireGuard server when configured in Secrets/BuildConfig
+            val pinnedUsEntity = PinnedUsServerConfig.buildPinnedUsServerEntity()
+            if (pinnedUsEntity != null) {
+                repository.upsertServerEntity(pinnedUsEntity)
+                if (_selectedServerId.value.isNullOrBlank()) {
+                    _selectedServerId.value = pinnedUsEntity.id
+                    repository.saveSelectedServerId(pinnedUsEntity.id)
+                }
+            }
+
+            // 2. If a Backend API URL is bundled/configured, sync operational fleet servers automatically
+            val backendUrl = savedSettings.backendApiUrl?.trim().orEmpty()
+            if (backendUrl.startsWith("https://")) {
+                syncOperationalServersSilent(backendUrl)
+            }
+
+            // 3. Fallback: auto-provision a real operational Cloudflare WireGuard node on first launch
             val existingManaged = runCatching { repository.managedServers.first() }.getOrDefault(emptyList())
             val existingCustom = runCatching { repository.customServers.first() }.getOrDefault(emptyList())
             val hasOperational = existingManaged.any { it.operational } || existingCustom.isNotEmpty()
@@ -227,6 +251,50 @@ class AegisViewModel(
             }
 
             WireGuardEngine.refreshUnprotectedPublicIp()
+        }
+    }
+
+    private suspend fun syncOperationalServersSilent(url: String) {
+        val api = AegisApiClientFactory.create(url) ?: return
+        runCatching { api.listOperationalServers() }.onSuccess { dtos ->
+            val now = System.currentTimeMillis()
+            val entities = dtos.filter { it.operational }.map { dto ->
+                VpnServerEntity(
+                    id = dto.id,
+                    label = dto.hostname.ifBlank { "${dto.countryName} · ${dto.city}" },
+                    countryCode = dto.countryCode,
+                    countryName = dto.countryName,
+                    city = dto.city,
+                    hostname = dto.hostname,
+                    endpoint = dto.endpoint,
+                    publicKey = dto.publicKey,
+                    interfaceAddress = "10.66.66.2/32",
+                    allowedIps = dto.allowedIps,
+                    dnsServers = dto.dnsServers,
+                    mtu = dto.mtu,
+                    persistentKeepalive = 25,
+                    tier = dto.tier,
+                    dedicatedIp = dto.dedicatedIp,
+                    operational = dto.operational,
+                    serverLoad = dto.serverLoad,
+                    uptimePercent = dto.uptimePercent,
+                    reputationScore = dto.reputationScore,
+                    reputationStatus = dto.reputationStatus,
+                    asnType = dto.asnType,
+                    isCustom = false,
+                    createdAtMs = now,
+                    updatedAtMs = now
+                )
+            }
+            if (entities.isNotEmpty()) {
+                val pinned = PinnedUsServerConfig.buildPinnedUsServerEntity()
+                val combined = if (pinned != null && entities.none { it.id == pinned.id }) {
+                    listOf(pinned) + entities
+                } else {
+                    entities
+                }
+                repository.replaceManagedServersFromBackend(combined)
+            }
         }
     }
 
@@ -266,6 +334,7 @@ class AegisViewModel(
                     repository.upsertServerEntity(entity)
                     val domain = entity.toDomain()
                     _selectedServerId.value = domain.id
+                    repository.saveSelectedServerId(domain.id)
                     if (!silentSuccess) {
                         _statusBanner.value = "Ready: Encrypted node provisioned (${domain.countryName} · ${domain.city})"
                     }
@@ -286,7 +355,8 @@ class AegisViewModel(
 
     fun selectServer(server: VpnServer) {
         _selectedServerId.value = server.id
-        _statusBanner.value = "Selected ${server.label} (${server.city}, ${server.countryCode})"
+        viewModelScope.launch { repository.saveSelectedServerId(server.id) }
+        _statusBanner.value = "Saved & Selected ${server.label} (${server.city}, ${server.countryCode})"
     }
 
     fun applySmartSelection() {
@@ -295,6 +365,7 @@ class AegisViewModel(
             autoProvisionDefaultNode()
         } else {
             _selectedServerId.value = rec.id
+            viewModelScope.launch { repository.saveSelectedServerId(rec.id) }
             _statusBanner.value = "Smart Selected: ${rec.label} (Score ${uiState.value.smartRecommendation.score}/100)"
         }
     }
@@ -495,7 +566,13 @@ class AegisViewModel(
                             updatedAtMs = now
                         )
                     }
-                    repository.replaceManagedServersFromBackend(entities)
+                    val pinned = PinnedUsServerConfig.buildPinnedUsServerEntity()
+                    val combined = if (pinned != null && entities.none { it.id == pinned.id }) {
+                        listOf(pinned) + entities
+                    } else {
+                        entities
+                    }
+                    repository.replaceManagedServersFromBackend(combined)
                     _statusBanner.value = "Synced ${entities.size} operational server(s) from backend API."
                 }
                 .onFailure { err ->
@@ -550,6 +627,7 @@ class AegisViewModel(
                     keystore.saveCustomServerPrivateKey(newId, optionalClientPrivateKey)
                 }
                 _selectedServerId.value = newId
+                repository.saveSelectedServerId(newId)
                 _statusBanner.value = "Saved WireGuard profile securely (private key encrypted in Android Keystore)."
             }.onFailure { err ->
                 _errorBanner.value = err.localizedMessage ?: "Failed to save WireGuard server."

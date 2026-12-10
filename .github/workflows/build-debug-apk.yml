@@ -48,6 +48,25 @@ jobs:
               -dname "CN=Android Debug,O=Android,C=US"
           fi
 
+      - name: Configure optional pinned US WireGuard server (.env)
+        env:
+          AEGIS_DEFAULT_BACKEND_URL: ${{ secrets.AEGIS_DEFAULT_BACKEND_URL }}
+          PINNED_US_WG_ENDPOINT: ${{ secrets.PINNED_US_WG_ENDPOINT }}
+          PINNED_US_WG_PUBLIC_KEY: ${{ secrets.PINNED_US_WG_PUBLIC_KEY }}
+          PINNED_US_WG_CITY: ${{ secrets.PINNED_US_WG_CITY }}
+          PINNED_US_WG_INTERFACE_IP: ${{ secrets.PINNED_US_WG_INTERFACE_IP }}
+          PINNED_US_WG_DNS: ${{ secrets.PINNED_US_WG_DNS }}
+        shell: bash
+        run: |
+          {
+            echo "AEGIS_DEFAULT_BACKEND_URL=${AEGIS_DEFAULT_BACKEND_URL:-NOT_CONFIGURED}"
+            echo "PINNED_US_WG_ENDPOINT=${PINNED_US_WG_ENDPOINT:-NOT_CONFIGURED}"
+            echo "PINNED_US_WG_PUBLIC_KEY=${PINNED_US_WG_PUBLIC_KEY:-NOT_CONFIGURED}"
+            echo "PINNED_US_WG_CITY=${PINNED_US_WG_CITY:-New York}"
+            echo "PINNED_US_WG_INTERFACE_IP=${PINNED_US_WG_INTERFACE_IP:-10.66.66.2/32}"
+            echo "PINNED_US_WG_DNS=${PINNED_US_WG_DNS:-1.1.1.1, 1.0.0.1}"
+          } > .env
+
       - name: Grant execute permission for gradlew
         run: chmod +x ./gradlew
 

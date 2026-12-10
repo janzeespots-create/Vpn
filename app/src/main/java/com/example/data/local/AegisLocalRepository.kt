@@ -36,6 +36,7 @@ class AegisLocalRepository(
         val DARK_THEME = booleanPreferencesKey("dark_theme")
         val NOTIFICATIONS_ENABLED = booleanPreferencesKey("notifications_enabled")
         val PREFERRED_COUNTRY_CODE = stringPreferencesKey("preferred_country_code")
+        val SELECTED_SERVER_ID = stringPreferencesKey("selected_server_id")
         val BACKEND_API_URL = stringPreferencesKey("backend_api_url")
         val SUBSCRIPTION_TIER = stringPreferencesKey("subscription_tier")
         val DEDICATED_IP = stringPreferencesKey("dedicated_ip")
@@ -54,8 +55,11 @@ class AegisLocalRepository(
             language = prefs[Keys.LANGUAGE] ?: "en",
             darkTheme = prefs[Keys.DARK_THEME] ?: true,
             notificationsEnabled = prefs[Keys.NOTIFICATIONS_ENABLED] ?: true,
-            preferredCountryCode = prefs[Keys.PREFERRED_COUNTRY_CODE]?.takeIf { it.isNotBlank() },
-            backendApiUrl = prefs[Keys.BACKEND_API_URL]?.takeIf { it.isNotBlank() },
+            preferredCountryCode = prefs[Keys.PREFERRED_COUNTRY_CODE]?.takeIf { it.isNotBlank() }
+                ?: PinnedUsServerConfig.DEFAULT_COUNTRY_CODE,
+            selectedServerId = prefs[Keys.SELECTED_SERVER_ID]?.takeIf { it.isNotBlank() },
+            backendApiUrl = prefs[Keys.BACKEND_API_URL]?.takeIf { it.isNotBlank() }
+                ?: PinnedUsServerConfig.defaultBackendUrlOrNull(),
             subscriptionTier = prefs[Keys.SUBSCRIPTION_TIER] ?: "FREE",
             dedicatedIp = prefs[Keys.DEDICATED_IP]?.takeIf { it.isNotBlank() },
             excludedAppPackages = prefs[Keys.EXCLUDED_APP_PACKAGES]
@@ -96,6 +100,10 @@ class AegisLocalRepository(
                         val str = (value as? String)?.trim().orEmpty()
                         if (str.isEmpty()) prefs.remove(Keys.BACKEND_API_URL) else prefs[Keys.BACKEND_API_URL] = str
                     }
+                    "selectedServerId" -> {
+                        val str = (value as? String)?.trim().orEmpty()
+                        if (str.isEmpty()) prefs.remove(Keys.SELECTED_SERVER_ID) else prefs[Keys.SELECTED_SERVER_ID] = str
+                    }
                     "excludedAppPackages" -> {
                         @Suppress("UNCHECKED_CAST")
                         val list = (value as? Collection<*>)?.mapNotNull { (it as? String)?.trim()?.takeIf(String::isNotEmpty) }.orEmpty()
@@ -106,6 +114,17 @@ class AegisLocalRepository(
                         }
                     }
                 }
+            }
+        }
+    }
+
+    suspend fun saveSelectedServerId(serverId: String?): Result<Unit> = runCatching {
+        appContext.aegisSettingsDataStore.edit { prefs ->
+            val clean = serverId?.trim().orEmpty()
+            if (clean.isEmpty()) {
+                prefs.remove(Keys.SELECTED_SERVER_ID)
+            } else {
+                prefs[Keys.SELECTED_SERVER_ID] = clean
             }
         }
     }

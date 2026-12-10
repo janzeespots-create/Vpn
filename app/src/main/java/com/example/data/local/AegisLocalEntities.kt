@@ -20,8 +20,9 @@ data class UserSettings(
     val language: String = "en",
     val darkTheme: Boolean = true,
     val notificationsEnabled: Boolean = true,
-    val preferredCountryCode: String? = null,
-    val backendApiUrl: String? = null,
+    val preferredCountryCode: String? = PinnedUsServerConfig.DEFAULT_COUNTRY_CODE,
+    val selectedServerId: String? = null,
+    val backendApiUrl: String? = PinnedUsServerConfig.defaultBackendUrlOrNull(),
     val subscriptionTier: String = "FREE",
     val dedicatedIp: String? = null,
     val excludedAppPackages: Set<String> = emptySet()

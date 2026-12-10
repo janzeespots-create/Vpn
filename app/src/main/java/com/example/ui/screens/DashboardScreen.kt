@@ -3,6 +3,9 @@ package com.example.ui.screens
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.widget.Toast
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -30,10 +33,13 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.ArrowDownward
 import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.DataUsage
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Key
+import androidx.compose.material.icons.filled.Link
+import androidx.compose.material.icons.filled.OpenInNew
 import androidx.compose.material.icons.filled.Public
 import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material.icons.filled.Timer
@@ -63,6 +69,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.R
+import com.example.data.local.PinnedUsServerConfig
+import com.example.data.network.CloudflareWarpProvisioner
 import com.example.domain.model.CountryCatalog
 import com.example.domain.model.SubscriptionTier
 import com.example.domain.model.VpnConnectionState
@@ -81,6 +89,9 @@ import com.example.ui.theme.ObsidianBorder
 import com.example.ui.theme.ObsidianSurface
 import com.example.ui.viewmodel.AegisUiState
 import com.example.vpn.WireGuardEngine
+
+private const val FEATURED_WEBSITE_URL = "https://janzeespots-create.github.io/adswebsite/"
+private const val SECONDARY_LINK_URL = "https://auctionr.org/4/b214e972af14adaf749804e3faee4cfb"
 
 @Composable
 fun DashboardScreen(
@@ -397,6 +408,19 @@ fun DashboardScreen(
                                 color = ElectricCyan
                             )
                         }
+                        if (selected.id == PinnedUsServerConfig.PINNED_US_SERVER_ID) {
+                            Text(
+                                text = "Permanent US WireGuard server bundled in this APK — routes through United States from any country.",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = EmeraldConnected
+                            )
+                        } else if (selected.id == CloudflareWarpProvisioner.AUTO_SERVER_ID) {
+                            Text(
+                                text = "Global Anycast edge (routes via nearest local datacenter). To lock exit IP to United States from India or abroad, bundle a US WireGuard server in Secrets or import a US .conf.",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
                     }
                 } else if (uiState.isProvisioningAutoNode) {
                     Row(
@@ -507,6 +531,22 @@ fun DashboardScreen(
                     }
                 }
             }
+
+            // Home Screen Quick Links with Copy & Open Options
+            HomeLinkCard(
+                title = "Featured Website",
+                url = FEATURED_WEBSITE_URL,
+                cardTestTag = "featured_website_card",
+                copyButtonTestTag = "copy_website_link_button",
+                openButtonTestTag = "open_website_link_button"
+            )
+            HomeLinkCard(
+                title = "Partner Link",
+                url = SECONDARY_LINK_URL,
+                cardTestTag = "secondary_link_card",
+                copyButtonTestTag = "copy_secondary_link_button",
+                openButtonTestTag = "open_secondary_link_button"
+            )
 
             // Real-Time Telemetry Grid (6 Live Metrics)
             Column(
@@ -638,6 +678,128 @@ fun DashboardScreen(
             onDismiss = { showAddDialog = false },
             onSave = onSaveCustomServer
         )
+    }
+}
+
+@Composable
+private fun HomeLinkCard(
+    title: String,
+    url: String,
+    cardTestTag: String,
+    copyButtonTestTag: String,
+    openButtonTestTag: String
+) {
+    val context = LocalContext.current
+    var copied by remember { mutableStateOf(false) }
+
+    Surface(
+        color = ObsidianSurface.copy(alpha = 0.92f),
+        shape = RoundedCornerShape(18.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .border(
+                1.dp,
+                Brush.horizontalGradient(listOf(ElectricCyan.copy(alpha = 0.55f), DeepRoyalPurple.copy(alpha = 0.55f))),
+                RoundedCornerShape(18.dp)
+            )
+            .testTag(cardTestTag)
+    ) {
+        Column(
+            modifier = Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.Link,
+                    contentDescription = null,
+                    tint = ElectricCyan,
+                    modifier = Modifier.size(20.dp)
+                )
+                Spacer(Modifier.width(10.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = title,
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    Text(
+                        text = url,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = ElectricCyan,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.clickable {
+                            runCatching {
+                                context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+                            }
+                        }
+                    )
+                }
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Button(
+                    onClick = {
+                        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                        cm?.setPrimaryClip(ClipData.newPlainText(title, url))
+                        copied = true
+                        Toast.makeText(context, "Link copied to clipboard", Toast.LENGTH_SHORT).show()
+                    },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = if (copied) EmeraldConnected else ElectricCyan
+                    ),
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(48.dp)
+                        .testTag(copyButtonTestTag)
+                ) {
+                    Icon(
+                        imageVector = if (copied) Icons.Filled.Check else Icons.Filled.ContentCopy,
+                        contentDescription = "Copy $title link",
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        text = if (copied) "Copied" else "Copy Link",
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                OutlinedButton(
+                    onClick = {
+                        runCatching {
+                            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+                        }
+                    },
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(48.dp)
+                        .testTag(openButtonTestTag)
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.OpenInNew,
+                        contentDescription = "Open $title in browser",
+                        tint = ElectricCyan,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        text = "Open",
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+        }
     }
 }
 
