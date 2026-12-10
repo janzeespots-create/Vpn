@@ -1,16 +1,21 @@
-name: Build Aegis VPN Debug APK
+name: Build & Release Aegis VPN Debug APK
 
 on:
   push:
   pull_request:
   workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "Optional GitHub Release tag (leave blank for auto-numbered tag)"
+        required: false
+        default: ""
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   build-debug-apk:
-    name: Assemble Debug APK
+    name: Assemble & Publish Debug APK
     runs-on: ubuntu-latest
 
     steps:
@@ -49,7 +54,7 @@ jobs:
       - name: Build Debug APK
         run: ./gradlew :app:assembleDebug --stacktrace
 
-      - name: Prepare APK artifact
+      - name: Prepare APK file
         shell: bash
         run: |
           mkdir -p dist
@@ -62,3 +67,25 @@ jobs:
           path: dist/AegisVPN-debug.apk
           if-no-files-found: error
           retention-days: 30
+
+      - name: Publish Debug APK to GitHub Releases
+        if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          INPUT_TAG: ${{ inputs.release_tag }}
+        shell: bash
+        run: |
+          if [ -n "$INPUT_TAG" ]; then
+            TAG="$INPUT_TAG"
+          else
+            TAG="debug-v1.0-build-${GITHUB_RUN_NUMBER}"
+          fi
+
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" dist/AegisVPN-debug.apk --clobber
+          else
+            gh release create "$TAG" dist/AegisVPN-debug.apk \
+              --title "Aegis VPN Debug ($TAG)" \
+              --notes "Automated Debug APK build from commit ${GITHUB_SHA:0:7}. Download AegisVPN-debug.apk below to install on Android." \
+              --latest
+          fi
