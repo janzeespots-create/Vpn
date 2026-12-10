@@ -110,10 +110,29 @@ data class VpnServer(
         get() = endpoint.substringAfterLast(":", "51820").toIntOrNull() ?: 51820
 }
 
+data class VerifiedExitGeo(
+    val ip: String,
+    val countryCode: String,
+    val countryName: String,
+    val city: String,
+    val asn: String = "",
+    val organization: String = ""
+)
+
 sealed interface VpnConnectionState {
     data object Disconnected : VpnConnectionState
-    data class Connecting(val server: VpnServer) : VpnConnectionState
-    data class Connected(val server: VpnServer, val connectedSinceEpochMs: Long) : VpnConnectionState
+    data class Connecting(
+        val server: VpnServer,
+        val statusDetail: String = "Establishing WireGuard handshake…"
+    ) : VpnConnectionState
+    data class Connected(
+        val server: VpnServer,
+        val connectedSinceEpochMs: Long,
+        val verifiedCountryCode: String? = null,
+        val verifiedCountryName: String? = null,
+        val verifiedCity: String? = null,
+        val verifiedExitIp: String? = null
+    ) : VpnConnectionState
     data class Reconnecting(val server: VpnServer, val attempt: Int, val reason: String) : VpnConnectionState
     data class Error(val message: String, val server: VpnServer? = null) : VpnConnectionState
 }
@@ -121,6 +140,9 @@ sealed interface VpnConnectionState {
 data class TunnelTelemetry(
     val publicIp: String? = null,
     val publicIpv6: String? = null,
+    val verifiedCountryCode: String? = null,
+    val verifiedCountryName: String? = null,
+    val verifiedCity: String? = null,
     val downloadBytesPerSec: Long = 0L,
     val uploadBytesPerSec: Long = 0L,
     val totalRxBytes: Long = 0L,

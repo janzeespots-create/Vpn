@@ -1,5 +1,7 @@
 package com.example.ui.components
 
+import android.content.Intent
+import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.core.FastOutSlowInEasing
@@ -80,6 +82,7 @@ import com.example.ui.theme.EmeraldConnected
 import com.example.ui.theme.ObsidianBorder
 import com.example.ui.theme.ObsidianSurface
 import com.example.ui.theme.ObsidianSurfaceElevated
+import com.example.vpn.WireGuardConfParser
 import com.example.vpn.WireGuardConfigBuilder
 
 @Composable
@@ -375,28 +378,50 @@ fun AddCustomWireGuardDialog(
         optionalClientPrivateKey: String,
         allowedIps: String,
         dnsServers: String,
-        mtu: Int
+        mtu: Int,
+        optionalPresharedKey: String
     ) -> Unit
 ) {
     val context = LocalContext.current
     var label by remember { mutableStateOf("") }
-    var selectedCountry by remember { mutableStateOf(CountryCatalog.supportedCountries.first()) }
+    var selectedCountry by remember { mutableStateOf(CountryCatalog.byCode("US")) }
     var countryExpanded by remember { mutableStateOf(false) }
-    var city by remember { mutableStateOf("") }
+    var city by remember { mutableStateOf("New York") }
     var endpoint by remember { mutableStateOf("") }
     var peerPublicKey by remember { mutableStateOf("") }
-    var interfaceAddress by remember { mutableStateOf("10.66.66.2/32") }
+    var interfaceAddress by remember { mutableStateOf("10.2.0.2/32") }
     var clientPrivateKey by remember { mutableStateOf("") }
+    var presharedKey by remember { mutableStateOf("") }
     var allowedIps by remember { mutableStateOf("0.0.0.0/0, ::/0") }
-    var dnsServers by remember { mutableStateOf("1.1.1.1, 9.9.9.9") }
+    var dnsServers by remember { mutableStateOf("1.1.1.1, 1.0.0.1") }
     var mtuText by remember { mutableStateOf("1420") }
     var rawConfText by remember { mutableStateOf("") }
     var showConfImport by remember { mutableStateOf(false) }
     var validationError by remember { mutableStateOf<String?>(null) }
 
-    fun parseConfIntoFields(raw: String) {
+    fun parseConfIntoFields(raw: String, fileName: String? = null) {
+        val parsed = WireGuardConfParser.parse(
+            rawConfText = raw,
+            fallbackFileName = fileName,
+            defaultCountryCode = selectedCountry.code
+        ).getOrNull()
+        if (parsed != null) {
+            if (label.isBlank()) label = parsed.label
+            if (city.isBlank() || city == "New York") city = parsed.city
+            endpoint = parsed.endpoint
+            peerPublicKey = parsed.peerPublicKey
+            interfaceAddress = parsed.interfaceAddress
+            clientPrivateKey = parsed.clientPrivateKey
+            presharedKey = parsed.presharedKey
+            allowedIps = parsed.allowedIps
+            dnsServers = parsed.dnsServers
+            mtuText = parsed.mtu.toString()
+            validationError = null
+            return
+        }
+        // Best-effort line parse while user is actively typing/pasting
         raw.lines().forEach { line ->
-            val clean = line.trim()
+            val clean = line.trim().substringBefore(" #").trim()
             if (clean.isEmpty() || clean.startsWith("#") || clean.startsWith("[")) return@forEach
             val parts = clean.split("=", limit = 2)
             if (parts.size == 2) {
@@ -404,6 +429,7 @@ fun AddCustomWireGuardDialog(
                 val v = parts[1].trim()
                 when (k) {
                     "privatekey" -> clientPrivateKey = v
+                    "presharedkey" -> presharedKey = v
                     "address" -> interfaceAddress = v
                     "dns" -> dnsServers = v
                     "mtu" -> mtuText = v.filter { it.isDigit() }
@@ -425,10 +451,7 @@ fun AddCustomWireGuardDialog(
             }.onSuccess { text ->
                 if (!text.isNullOrBlank()) {
                     rawConfText = text
-                    parseConfIntoFields(text)
-                    if (label.isBlank()) {
-                        label = uri.lastPathSegment?.substringAfterLast("/")?.removeSuffix(".conf").orEmpty()
-                    }
+                    parseConfIntoFields(text, uri.lastPathSegment)
                 } else {
                     validationError = "Selected file is empty."
                 }
@@ -443,7 +466,7 @@ fun AddCustomWireGuardDialog(
         containerColor = ObsidianSurface,
         title = {
             Text(
-                text = "Configure WireGuard Endpoint",
+                text = "Add US / WireGuard Server",
                 style = MaterialTheme.typography.titleLarge
             )
         },
@@ -455,7 +478,7 @@ fun AddCustomWireGuardDialog(
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 Text(
-                    text = "Import a WireGuard .conf file or enter your operational server details below. Client private keys are encrypted locally in Android Keystore and never leave your device.",
+                    text = "Import a free US WireGuard .conf file (for example from Proton VPN Free or your US VPS) or enter your dedicated US server details below. Private keys stay encrypted in Android Keystore.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -484,6 +507,25 @@ fun AddCustomWireGuardDialog(
                             overflow = TextOverflow.Ellipsis
                         )
                     }
+                }
+
+                TextButton(
+                    onClick = {
+                        runCatching {
+                            context.startActivity(
+                                Intent(Intent.ACTION_VIEW, Uri.parse("https://account.protonvpn.com/downloads"))
+                            )
+                        }
+                    },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("get_free_us_conf_link_button")
+                ) {
+                    Text(
+                        text = "Need a free US .conf? Download from Proton VPN →",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = ElectricCyan
+                    )
                 }
 
                 if (showConfImport) {
@@ -597,6 +639,15 @@ fun AddCustomWireGuardDialog(
                     modifier = Modifier.fillMaxWidth()
                 )
 
+                OutlinedTextField(
+                    value = presharedKey,
+                    onValueChange = { presharedKey = it },
+                    label = { Text("Optional PresharedKey (Keystore Only)") },
+                    placeholder = { Text("Auto-filled if present in .conf") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedTextField(
                         value = dnsServers,
@@ -629,6 +680,7 @@ fun AddCustomWireGuardDialog(
                     val trimmedEndpoint = endpoint.trim()
                     val trimmedPubKey = peerPublicKey.trim()
                     val trimmedPrivKey = clientPrivateKey.trim()
+                    val trimmedPsk = presharedKey.trim()
                     when {
                         !WireGuardConfigBuilder.isValidEndpoint(trimmedEndpoint) -> {
                             validationError = "Enter a valid WireGuard endpoint in host:port format (e.g. vpn.example.com:51820)."
@@ -638,6 +690,9 @@ fun AddCustomWireGuardDialog(
                         }
                         trimmedPrivKey.isNotBlank() && !WireGuardConfigBuilder.isValidWireGuardKey(trimmedPrivKey) -> {
                             validationError = "Client private key is not a valid Base64 WireGuard key."
+                        }
+                        trimmedPsk.isNotBlank() && !WireGuardConfigBuilder.isValidWireGuardKey(trimmedPsk) -> {
+                            validationError = "PresharedKey is not a valid Base64 WireGuard key."
                         }
                         else -> {
                             validationError = null
@@ -651,7 +706,8 @@ fun AddCustomWireGuardDialog(
                                 trimmedPrivKey,
                                 allowedIps,
                                 dnsServers,
-                                mtuText.toIntOrNull() ?: 1420
+                                mtuText.toIntOrNull() ?: 1420,
+                                trimmedPsk
                             )
                             onDismiss()
                         }
@@ -659,7 +715,7 @@ fun AddCustomWireGuardDialog(
                 },
                 modifier = Modifier.testTag("save_custom_wg_button")
             ) {
-                Text("Save Endpoint")
+                Text("Save US Server")
             }
         },
         dismissButton = {

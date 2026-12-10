@@ -61,11 +61,16 @@ CREATE TABLE IF NOT EXISTS wireguard_peers (
     assigned_ipv4 INET NOT NULL,
     assigned_ipv6 INET,
     active BOOLEAN NOT NULL DEFAULT TRUE,
+    expires_at TIMESTAMPTZ NOT NULL DEFAULT (NOW() + INTERVAL '24 hours'),
+    revoked_at TIMESTAMPTZ,
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     UNIQUE (server_id, client_public_key),
     UNIQUE (server_id, assigned_ipv4)
 );
+
+CREATE INDEX IF NOT EXISTS idx_wireguard_peers_active_expiry
+    ON wireguard_peers (active, expires_at);
 
 CREATE TABLE IF NOT EXISTS ip_reputation_checks (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),

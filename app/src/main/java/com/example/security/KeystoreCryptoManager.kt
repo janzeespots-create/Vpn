@@ -122,9 +122,25 @@ class KeystoreCryptoManager(private val context: Context) {
     }
 
     suspend fun deleteCustomServerPrivateKey(serverId: String) {
-        val key = stringPreferencesKey("enc_custom_priv_$serverId")
+        val privKey = stringPreferencesKey("enc_custom_priv_$serverId")
+        val pskKey = stringPreferencesKey("enc_custom_psk_$serverId")
         context.secureKeyDataStore.edit { prefs ->
-            prefs.remove(key)
+            prefs.remove(privKey)
+            prefs.remove(pskKey)
         }
+    }
+
+    suspend fun saveCustomServerPresharedKey(serverId: String, presharedKeyBase64: String) {
+        val key = stringPreferencesKey("enc_custom_psk_$serverId")
+        val encrypted = encrypt(presharedKeyBase64.trim())
+        context.secureKeyDataStore.edit { prefs ->
+            prefs[key] = encrypted
+        }
+    }
+
+    suspend fun getCustomServerPresharedKey(serverId: String): String? {
+        val key = stringPreferencesKey("enc_custom_psk_$serverId")
+        val encoded = context.secureKeyDataStore.data.first()[key] ?: return null
+        return runCatching { decrypt(encoded) }.getOrNull()
     }
 }

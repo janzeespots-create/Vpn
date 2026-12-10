@@ -111,9 +111,15 @@ object WireGuardEngine {
         activeOptions = options
 
         connectJob = scope.launch {
-            _connectionState.value = VpnConnectionState.Connecting(server)
+            _connectionState.value = VpnConnectionState.Connecting(
+                server = server,
+                statusDetail = "Validating WireGuard configuration…"
+            )
             _telemetry.update {
                 it.copy(
+                    verifiedCountryCode = null,
+                    verifiedCountryName = null,
+                    verifiedCity = null,
                     downloadBytesPerSec = 0L,
                     uploadBytesPerSec = 0L,
                     totalRxBytes = 0L,
@@ -126,12 +132,24 @@ object WireGuardEngine {
             }
 
             try {
+                if (!server.operational) {
+                    val errMsg = "${server.label} is currently unavailable. Select an operational server and retry."
+                    _connectionState.value = VpnConnectionState.Error(errMsg, server)
+                    onErrorRecorded(server, errMsg)
+                    return@launch
+                }
+
                 val keystore = KeystoreCryptoManager(appContext)
                 val privateKey = if (server.isCustom) {
                     keystore.getCustomServerPrivateKey(server.id)
                         ?: keystore.getOrCreateDeviceKeyPair().first
                 } else {
                     keystore.getOrCreateDeviceKeyPair().first
+                }
+                val presharedKey = if (server.isCustom) {
+                    keystore.getCustomServerPresharedKey(server.id)
+                } else {
+                    null
                 }
 
                 val wgConfig = WireGuardConfigBuilder.buildConfig(
@@ -141,6 +159,7 @@ object WireGuardEngine {
                     dnsProvider = options.dnsProvider,
                     customDns = options.customDns,
                     ipv6ProtectionEnabled = options.ipv6Protection,
+                    presharedKeyBase64 = presharedKey,
                     excludedApplications = options.excludedApplications
                 )
                 activeConfig = wgConfig
@@ -151,13 +170,16 @@ object WireGuardEngine {
                     goBackend.setState(aegisTunnel, Tunnel.State.DOWN, null)
                 }
 
-                AegisTunnelService.start(appContext, server.label, "Connecting to ${server.city}…")
+                _connectionState.value = VpnConnectionState.Connecting(
+                    server = server,
+                    statusDetail = "Establishing WireGuard handshake with ${server.countryName}…"
+                )
+                AegisTunnelService.start(appContext, server.label, "Connecting to ${server.countryName}…")
                 goBackend.setState(aegisTunnel, Tunnel.State.UP, wgConfig)
 
-                // Verify genuine WireGuard peer handshake within timeout (no fake connected states)
+                // Step 4: Verify genuine WireGuard cryptographic handshake within timeout
                 val handshakeOk = awaitHandshakeOrTimeout(goBackend, HANDSHAKE_TIMEOUT_MS)
                 if (!handshakeOk) {
-                    // Tear down unverified tunnel unless kill-switch is keeping interface blocked
                     runCatching { goBackend.setState(aegisTunnel, Tunnel.State.DOWN, null) }
                     AegisTunnelService.stop(appContext)
                     val errMsg = "WireGuard handshake timed out after ${HANDSHAKE_TIMEOUT_MS / 1000}s with ${server.endpoint}. " +
@@ -167,10 +189,46 @@ object WireGuardEngine {
                     return@launch
                 }
 
+                // Step 5: Verify real tunnel egress connectivity & public exit IP geolocation
+                _connectionState.value = VpnConnectionState.Connecting(
+                    server = server,
+                    statusDetail = "Verifying exit IP & geolocation…"
+                )
+                val verifiedGeo = NetworkDiagnosticsClient.verifyTunnelExitGeolocation()
+                if (verifiedGeo == null) {
+                    runCatching { goBackend.setState(aegisTunnel, Tunnel.State.DOWN, null) }
+                    AegisTunnelService.stop(appContext)
+                    val errMsg = "WireGuard handshake succeeded, but no internet egress was verified through ${server.endpoint}. " +
+                        "Verify IP forwarding (net.ipv4.ip_forward=1), NAT masquerading, and DNS routing on the server."
+                    _connectionState.value = VpnConnectionState.Error(errMsg, server)
+                    onErrorRecorded(server, errMsg)
+                    return@launch
+                }
+
                 val connectedAt = System.currentTimeMillis()
-                _connectionState.value = VpnConnectionState.Connected(server, connectedAt)
+                _telemetry.update {
+                    it.copy(
+                        publicIp = verifiedGeo.ip,
+                        verifiedCountryCode = verifiedGeo.countryCode,
+                        verifiedCountryName = verifiedGeo.countryName,
+                        verifiedCity = verifiedGeo.city
+                    )
+                }
+                _connectionState.value = VpnConnectionState.Connected(
+                    server = server,
+                    connectedSinceEpochMs = connectedAt,
+                    verifiedCountryCode = verifiedGeo.countryCode,
+                    verifiedCountryName = verifiedGeo.countryName,
+                    verifiedCity = verifiedGeo.city,
+                    verifiedExitIp = verifiedGeo.ip
+                )
+                AegisTunnelService.updateNotification(
+                    appContext,
+                    "Connected · ${verifiedGeo.countryName}",
+                    "${verifiedGeo.city} · Exit IP ${verifiedGeo.ip}"
+                )
                 registerNetworkSwitchCallback(appContext, onErrorRecorded)
-                startTelemetryLoop(appContext, goBackend, server, connectedAt, onErrorRecorded)
+                startTelemetryLoop(appContext, goBackend, server, connectedAt, verifiedGeo.countryName, onErrorRecorded)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -199,6 +257,9 @@ object WireGuardEngine {
             _connectionState.value = VpnConnectionState.Disconnected
             _telemetry.update {
                 it.copy(
+                    verifiedCountryCode = null,
+                    verifiedCountryName = null,
+                    verifiedCity = null,
                     downloadBytesPerSec = 0L,
                     uploadBytesPerSec = 0L,
                     totalRxBytes = 0L,
@@ -253,21 +314,23 @@ object WireGuardEngine {
         goBackend: GoBackend,
         server: VpnServer,
         connectedAtMs: Long,
+        verifiedCountryName: String,
         onErrorRecorded: (VpnServer, String) -> Unit
     ) {
         monitorJob?.cancel()
         monitorJob = scope.launch {
-            // Fetch actual post-tunnel external IP, ping & live ASN/proxy reputation
+            // Fetch actual post-tunnel external IPv6, ping & live ASN/proxy reputation
             val initialIps = NetworkDiagnosticsClient.fetchPublicIps()
             val initialPing = NetworkDiagnosticsClient.measureTcpLatencyMs(server.hostOnly, server.portOnly)
+            val resolvedIp = initialIps.first ?: _telemetry.value.publicIp
             _telemetry.update {
                 it.copy(
-                    publicIp = initialIps.first,
+                    publicIp = resolvedIp,
                     publicIpv6 = initialIps.second,
                     pingMs = initialPing
                 )
             }
-            initialIps.first?.let { activeVpnIp ->
+            resolvedIp?.let { activeVpnIp ->
                 scope.launch {
                     val rep = NetworkDiagnosticsClient.inspectIpReputation(
                         ip = activeVpnIp,
@@ -324,7 +387,7 @@ object WireGuardEngine {
                     if (tick % 3 == 0) {
                         AegisTunnelService.updateNotification(
                             appContext,
-                            "Protected · ${server.city}, ${server.countryCode}",
+                            "Connected · $verifiedCountryName",
                             "↓ ${formatRate(rxDelta)}  ↑ ${formatRate(txDelta)}"
                         )
                     }
@@ -416,9 +479,26 @@ object WireGuardEngine {
                 }.getOrDefault(false)
 
                 if (started) {
+                    val verifiedGeo = NetworkDiagnosticsClient.verifyTunnelExitGeolocation()
                     val now = System.currentTimeMillis()
-                    _connectionState.value = VpnConnectionState.Connected(server, now)
-                    startTelemetryLoop(appContext, goBackend, server, now, onErrorRecorded)
+                    val verifiedName = verifiedGeo?.countryName ?: server.countryName
+                    _telemetry.update {
+                        it.copy(
+                            publicIp = verifiedGeo?.ip ?: it.publicIp,
+                            verifiedCountryCode = verifiedGeo?.countryCode,
+                            verifiedCountryName = verifiedGeo?.countryName,
+                            verifiedCity = verifiedGeo?.city
+                        )
+                    }
+                    _connectionState.value = VpnConnectionState.Connected(
+                        server = server,
+                        connectedSinceEpochMs = now,
+                        verifiedCountryCode = verifiedGeo?.countryCode,
+                        verifiedCountryName = verifiedGeo?.countryName,
+                        verifiedCity = verifiedGeo?.city,
+                        verifiedExitIp = verifiedGeo?.ip
+                    )
+                    startTelemetryLoop(appContext, goBackend, server, now, verifiedName, onErrorRecorded)
                     return
                 }
             }

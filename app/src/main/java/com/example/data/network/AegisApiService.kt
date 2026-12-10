@@ -37,6 +37,18 @@ data class ApiServerDto(
 )
 
 @JsonClass(generateAdapter = true)
+data class DeviceAuthRequest(
+    val clientPublicKey: String,
+    val devicePlatform: String = "android"
+)
+
+@JsonClass(generateAdapter = true)
+data class DeviceAuthResponse(
+    val token: String,
+    val expiresAtIso: String
+)
+
+@JsonClass(generateAdapter = true)
 data class PeerProvisionRequest(
     val clientPublicKey: String,
     val ipv6Enabled: Boolean = true
@@ -51,7 +63,23 @@ data class PeerProvisionResponse(
     val dnsServers: String,
     val allowedIps: String,
     val mtu: Int = 1420,
-    val persistentKeepalive: Int = 25
+    val persistentKeepalive: Int = 25,
+    val expiresAtIso: String? = null
+)
+
+@JsonClass(generateAdapter = true)
+data class PeerRevokeRequest(
+    val clientPublicKey: String
+)
+
+@JsonClass(generateAdapter = true)
+data class ServerHealthDto(
+    val serverId: String,
+    val countryCode: String,
+    val operational: Boolean,
+    val serverLoad: Int,
+    val activePeers: Int = 0,
+    val checkedAtIso: String
 )
 
 @JsonClass(generateAdapter = true)
@@ -98,10 +126,21 @@ interface AegisApiService {
     @GET("api/v1/health")
     suspend fun health(): ApiHealthDto
 
+    @POST("api/v1/auth/device-token")
+    suspend fun issueDeviceToken(
+        @Body request: DeviceAuthRequest
+    ): DeviceAuthResponse
+
     @GET("api/v1/servers")
     suspend fun listOperationalServers(
         @Header("Authorization") bearerToken: String? = null
     ): List<ApiServerDto>
+
+    @GET("api/v1/servers/{serverId}/health")
+    suspend fun getServerHealth(
+        @Header("Authorization") bearerToken: String? = null,
+        @Path("serverId") serverId: String
+    ): ServerHealthDto
 
     @POST("api/v1/servers/{serverId}/provision")
     suspend fun provisionWireGuardPeer(
@@ -109,6 +148,13 @@ interface AegisApiService {
         @Path("serverId") serverId: String,
         @Body request: PeerProvisionRequest
     ): PeerProvisionResponse
+
+    @POST("api/v1/servers/{serverId}/revoke")
+    suspend fun revokeWireGuardPeer(
+        @Header("Authorization") bearerToken: String? = null,
+        @Path("serverId") serverId: String,
+        @Body request: PeerRevokeRequest
+    )
 
     @GET("api/v1/reputation/{ip}")
     suspend fun checkIpReputation(

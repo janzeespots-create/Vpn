@@ -11,8 +11,10 @@ import com.example.data.local.UserSettings
 import com.example.data.local.VpnServerEntity
 import com.example.data.network.AegisApiClientFactory
 import com.example.data.network.CloudflareWarpProvisioner
+import com.example.data.network.DeviceAuthRequest
 import com.example.data.network.NetworkDiagnosticsClient
 import com.example.data.network.PeerProvisionRequest
+import com.example.data.network.PeerRevokeRequest
 import com.example.domain.model.CountryCatalog
 import com.example.domain.model.DiagnosticsReport
 import com.example.domain.model.DnsProvider
@@ -26,6 +28,7 @@ import com.example.domain.model.VpnServer
 import com.example.domain.selector.SmartServerSelector
 import com.example.security.KeystoreCryptoManager
 import com.example.vpn.TunnelSecurityOptions
+import com.example.vpn.WireGuardConfParser
 import com.example.vpn.WireGuardConfigBuilder
 import com.example.vpn.WireGuardEngine
 import kotlinx.coroutines.CancellationException
@@ -180,10 +183,20 @@ class AegisViewModel(
         )
 
         val effectiveSelectedId = conn.selectedId ?: core.profile.selectedServerId
-        val selected = allOperational.firstOrNull { it.id == effectiveSelectedId }
-            ?: allOperational.firstOrNull { it.id == PinnedUsServerConfig.PINNED_US_SERVER_ID }
-            ?: smart.recommended
-            ?: allOperational.firstOrNull()
+        val dedicatedUsServer = allOperational.firstOrNull {
+            it.id == PinnedUsServerConfig.PINNED_US_SERVER_ID
+        } ?: allOperational.firstOrNull {
+            it.countryCode.equals("US", ignoreCase = true) && it.id != CloudflareWarpProvisioner.AUTO_SERVER_ID
+        }
+        val persistedSelection = allOperational.firstOrNull { it.id == effectiveSelectedId }
+        val selected = when {
+            persistedSelection != null &&
+                !(persistedSelection.id == CloudflareWarpProvisioner.AUTO_SERVER_ID &&
+                    !persistedSelection.countryCode.equals("US", ignoreCase = true) &&
+                    dedicatedUsServer != null) -> persistedSelection
+            dedicatedUsServer != null -> dedicatedUsServer
+            else -> smart.recommended ?: allOperational.firstOrNull()
+        }
 
         AegisUiState(
             userProfile = core.profile,
@@ -254,9 +267,20 @@ class AegisViewModel(
         }
     }
 
+    private suspend fun fetchBackendBearerToken(url: String): String? {
+        val api = AegisApiClientFactory.create(url) ?: return null
+        val pubKey = runCatching { keystore.getDevicePublicKey() }.getOrDefault("")
+        if (pubKey.isBlank()) return null
+        return runCatching {
+            val auth = api.issueDeviceToken(DeviceAuthRequest(clientPublicKey = pubKey))
+            "Bearer ${auth.token}"
+        }.getOrNull()
+    }
+
     private suspend fun syncOperationalServersSilent(url: String) {
         val api = AegisApiClientFactory.create(url) ?: return
-        runCatching { api.listOperationalServers() }.onSuccess { dtos ->
+        val bearer = fetchBackendBearerToken(url)
+        runCatching { api.listOperationalServers(bearerToken = bearer) }.onSuccess { dtos ->
             val now = System.currentTimeMillis()
             val entities = dtos.filter { it.operational }.map { dto ->
                 VpnServerEntity(
@@ -375,10 +399,14 @@ class AegisViewModel(
      * If no server is provisioned yet, automatically registers this device's Keystore public key
      * with Cloudflare's global WireGuard network so 1-tap Connect works immediately.
      */
-    fun connectSelectedServer() {
+    fun connectSelectedServer(explicitServer: VpnServer? = null) {
         viewModelScope.launch {
             val state = uiState.value
-            var server = state.selectedServer
+            var server = explicitServer ?: state.selectedServer
+            if (explicitServer != null) {
+                _selectedServerId.value = explicitServer.id
+                repository.saveSelectedServerId(explicitServer.id)
+            }
             if (server == null) {
                 val pubKey = runCatching { keystore.getDevicePublicKey() }.getOrDefault("")
                 if (pubKey.isNotBlank()) {
@@ -399,19 +427,37 @@ class AegisViewModel(
 
             var resolvedServer: VpnServer = server
             val backendUrl = state.userProfile.backendApiUrl?.trim().orEmpty()
-            if (!server.isCustom && server.id != CloudflareWarpProvisioner.AUTO_SERVER_ID && backendUrl.startsWith("https://")) {
+            val isBackendManaged = !server.isCustom &&
+                server.id != CloudflareWarpProvisioner.AUTO_SERVER_ID &&
+                server.id != PinnedUsServerConfig.PINNED_US_SERVER_ID &&
+                backendUrl.startsWith("https://")
+
+            if (isBackendManaged) {
                 val api = AegisApiClientFactory.create(backendUrl)
                 if (api != null) {
                     val pubKey = keystore.getDevicePublicKey()
-                    runCatching {
+                    val bearer = fetchBackendBearerToken(backendUrl)
+                    // Step 2: Validate real-time server availability via backend health endpoint
+                    val health = runCatching {
+                        api.getServerHealth(bearerToken = bearer, serverId = server.id)
+                    }.getOrNull()
+                    if (health != null && !health.operational) {
+                        _errorBanner.value = "${server.label} is currently unavailable (offline). Select another operational server."
+                        return@launch
+                    }
+
+                    // Step 1: Retrieve authorized ephemeral WireGuard configuration from backend
+                    val provisionResult = runCatching {
                         api.provisionWireGuardPeer(
+                            bearerToken = bearer,
                             serverId = server.id,
                             request = PeerProvisionRequest(
                                 clientPublicKey = pubKey,
                                 ipv6Enabled = state.userProfile.ipv6Protection
                             )
                         )
-                    }.onSuccess { provisioned ->
+                    }
+                    provisionResult.onSuccess { provisioned ->
                         resolvedServer = server.copy(
                             interfaceAddress = provisioned.interfaceAddress,
                             publicKey = provisioned.serverPublicKey,
@@ -422,7 +468,9 @@ class AegisViewModel(
                             persistentKeepalive = provisioned.persistentKeepalive
                         )
                     }.onFailure { err ->
-                        Log.w(TAG, "Backend peer provisioning unavailable: ${err.message}")
+                        Log.w(TAG, "Backend peer provisioning failed: ${err.message}")
+                        _errorBanner.value = "Failed to authorize US/regional server config: ${err.localizedMessage ?: "Backend unreachable"}"
+                        return@launch
                     }
                 }
             }
@@ -462,7 +510,29 @@ class AegisViewModel(
     }
 
     fun disconnect() {
+        val activeState = WireGuardEngine.connectionState.value
+        val backendUrl = uiState.value.userProfile.backendApiUrl?.trim().orEmpty()
         WireGuardEngine.disconnect(appContext)
+        if (activeState is VpnConnectionState.Connected &&
+            !activeState.server.isCustom &&
+            activeState.server.id != CloudflareWarpProvisioner.AUTO_SERVER_ID &&
+            activeState.server.id != PinnedUsServerConfig.PINNED_US_SERVER_ID &&
+            backendUrl.startsWith("https://")
+        ) {
+            viewModelScope.launch {
+                val api = AegisApiClientFactory.create(backendUrl) ?: return@launch
+                val pubKey = runCatching { keystore.getDevicePublicKey() }.getOrDefault("")
+                if (pubKey.isBlank()) return@launch
+                val bearer = fetchBackendBearerToken(backendUrl)
+                runCatching {
+                    api.revokeWireGuardPeer(
+                        bearerToken = bearer,
+                        serverId = activeState.server.id,
+                        request = PeerRevokeRequest(clientPublicKey = pubKey)
+                    )
+                }
+            }
+        }
     }
 
     fun measureAllServerPings() {
@@ -535,7 +605,8 @@ class AegisViewModel(
                 _errorBanner.value = "Invalid Backend API URL. Must start with https://"
                 return@launch
             }
-            runCatching { api.listOperationalServers() }
+            val bearer = fetchBackendBearerToken(url)
+            runCatching { api.listOperationalServers(bearerToken = bearer) }
                 .onSuccess { dtos ->
                     val now = System.currentTimeMillis()
                     val entities = dtos.filter { it.operational }.map { dto ->
@@ -581,6 +652,53 @@ class AegisViewModel(
         }
     }
 
+    fun importUsWireGuardConf(rawConfText: String, fileName: String? = null) {
+        val parsed = WireGuardConfParser.parse(
+            rawConfText = rawConfText,
+            fallbackFileName = fileName,
+            defaultCountryCode = PinnedUsServerConfig.DEFAULT_COUNTRY_CODE
+        ).getOrElse { err ->
+            _errorBanner.value = err.localizedMessage ?: "Invalid WireGuard .conf file."
+            return
+        }
+
+        val country = CountryCatalog.byCode(parsed.countryCode)
+        viewModelScope.launch {
+            val result = repository.saveCustomServer(
+                serverId = null,
+                label = parsed.label,
+                countryCode = country.code,
+                countryName = country.name,
+                city = parsed.city,
+                endpoint = parsed.endpoint,
+                publicKey = parsed.peerPublicKey,
+                interfaceAddress = parsed.interfaceAddress,
+                allowedIps = parsed.allowedIps,
+                dnsServers = parsed.dnsServers,
+                mtu = parsed.mtu,
+                persistentKeepalive = parsed.persistentKeepalive
+            )
+            result.onSuccess { newId ->
+                if (parsed.clientPrivateKey.isNotBlank()) {
+                    keystore.saveCustomServerPrivateKey(newId, parsed.clientPrivateKey)
+                }
+                if (parsed.presharedKey.isNotBlank()) {
+                    keystore.saveCustomServerPresharedKey(newId, parsed.presharedKey)
+                }
+                _selectedServerId.value = newId
+                repository.saveSelectedServerId(newId)
+                // If currently connected to a non-US Anycast edge, disconnect so next Connect uses the new US node
+                val activeConn = WireGuardEngine.connectionState.value
+                if (activeConn is VpnConnectionState.Connected && activeConn.server.id != newId) {
+                    WireGuardEngine.disconnect(appContext)
+                }
+                _statusBanner.value = "US Server Ready: ${parsed.label} (${parsed.endpoint}). Tap Connect for United States IP."
+            }.onFailure { err ->
+                _errorBanner.value = err.localizedMessage ?: "Failed to import US WireGuard .conf."
+            }
+        }
+    }
+
     fun addCustomWireGuardServer(
         label: String,
         countryCode: String,
@@ -591,7 +709,8 @@ class AegisViewModel(
         optionalClientPrivateKey: String,
         allowedIps: String,
         dnsServers: String,
-        mtu: Int
+        mtu: Int,
+        optionalPresharedKey: String = ""
     ) {
         if (!WireGuardConfigBuilder.isValidWireGuardKey(peerPublicKey)) {
             _errorBanner.value = "Invalid WireGuard server public key (must be valid 32-byte Base64 Curve25519 key)."
@@ -603,6 +722,10 @@ class AegisViewModel(
         }
         if (optionalClientPrivateKey.isNotBlank() && !WireGuardConfigBuilder.isValidWireGuardKey(optionalClientPrivateKey)) {
             _errorBanner.value = "Invalid WireGuard client private key format."
+            return
+        }
+        if (optionalPresharedKey.isNotBlank() && !WireGuardConfigBuilder.isValidWireGuardKey(optionalPresharedKey)) {
+            _errorBanner.value = "Invalid WireGuard PresharedKey format."
             return
         }
 
@@ -626,9 +749,12 @@ class AegisViewModel(
                 if (optionalClientPrivateKey.isNotBlank()) {
                     keystore.saveCustomServerPrivateKey(newId, optionalClientPrivateKey)
                 }
+                if (optionalPresharedKey.isNotBlank()) {
+                    keystore.saveCustomServerPresharedKey(newId, optionalPresharedKey)
+                }
                 _selectedServerId.value = newId
                 repository.saveSelectedServerId(newId)
-                _statusBanner.value = "Saved WireGuard profile securely (private key encrypted in Android Keystore)."
+                _statusBanner.value = "Saved ${country.name} WireGuard server permanently. Tap Connect to route via ${country.name}."
             }.onFailure { err ->
                 _errorBanner.value = err.localizedMessage ?: "Failed to save WireGuard server."
             }

@@ -30,6 +30,8 @@ import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FloatingActionButton
@@ -41,6 +43,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -81,9 +84,10 @@ private enum class ServerFilter(val label: String) {
 fun ServersScreen(
     uiState: AegisUiState,
     onSelectServer: (VpnServer) -> Unit,
+    onConnectServer: (VpnServer) -> Unit,
     onSmartSelect: () -> Unit,
     onRefreshPings: () -> Unit,
-    onSaveCustomServer: (String, String, String, String, String, String, String, String, String, Int) -> Unit,
+    onSaveCustomServer: (String, String, String, String, String, String, String, String, String, Int, String) -> Unit,
     onDeleteCustomServer: (String) -> Unit
 ) {
     var query by remember { mutableStateOf("") }
@@ -270,6 +274,39 @@ fun ServersScreen(
                 }
             }
 
+            // Featured Core Regions: United States & India (Professional VPN Picker Cards)
+            if (query.isBlank() && (filter == ServerFilter.ALL || filter == ServerFilter.OPERATIONAL)) {
+                item {
+                    Text(
+                        text = "Featured VPN Locations",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onBackground
+                    )
+                }
+                val featuredCodes = listOf("US", "IN")
+                items(featuredCodes, key = { "featured_$it" }) { code ->
+                    val countryInfo = CountryCatalog.byCode(code)
+                    val matchingServers = serversByCountry[code].orEmpty()
+                    FeaturedRegionCard(
+                        country = countryInfo,
+                        servers = matchingServers,
+                        selectedServerId = uiState.selectedServer?.id,
+                        onConnect = { server -> onConnectServer(server) },
+                        onConfigure = { showAddDialog = true }
+                    )
+                }
+                item {
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text(
+                        text = "All Supported Countries (18)",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onBackground
+                    )
+                }
+            }
+
             // 18 Countries List
             items(filteredCountries, key = { it.code }) { country ->
                 val servers = serversByCountry[country.code].orEmpty()
@@ -283,6 +320,7 @@ fun ServersScreen(
                         expandedCountryCode = if (expanded) null else country.code
                     },
                     onSelectServer = onSelectServer,
+                    onConnectServer = onConnectServer,
                     onDeleteCustomServer = onDeleteCustomServer
                 )
             }
@@ -310,6 +348,160 @@ fun ServersScreen(
 }
 
 @Composable
+private fun FeaturedRegionCard(
+    country: CountryInfo,
+    servers: List<VpnServer>,
+    selectedServerId: String?,
+    onConnect: (VpnServer) -> Unit,
+    onConfigure: () -> Unit
+) {
+    val bestServer = remember(servers) {
+        servers.sortedWith(
+            compareBy<VpnServer>(
+                { it.measuredPingMs ?: Int.MAX_VALUE },
+                { it.serverLoad }
+            )
+        ).firstOrNull()
+    }
+    val isAvailable = bestServer != null
+    val isSelected = bestServer != null && bestServer.id == selectedServerId
+    val statusColor = if (isAvailable) EmeraldConnected else AmberWarning
+    val loadPercent = bestServer?.serverLoad ?: 0
+
+    Surface(
+        color = ObsidianSurface,
+        shape = RoundedCornerShape(20.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .border(
+                width = if (isSelected) 1.5.dp else 1.dp,
+                brush = if (isSelected) {
+                    Brush.horizontalGradient(listOf(ElectricCyan, DeepRoyalPurple))
+                } else {
+                    Brush.horizontalGradient(listOf(ObsidianBorder, ObsidianBorder))
+                },
+                shape = RoundedCornerShape(20.dp)
+            )
+            .testTag("featured_region_${country.code.lowercase()}")
+    ) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = country.flagEmoji,
+                    style = MaterialTheme.typography.headlineMedium
+                )
+                Spacer(modifier = Modifier.width(12.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(
+                            text = country.name,
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Surface(
+                            color = statusColor.copy(alpha = 0.16f),
+                            shape = RoundedCornerShape(8.dp),
+                            modifier = Modifier.border(1.dp, statusColor.copy(alpha = 0.45f), RoundedCornerShape(8.dp))
+                        ) {
+                            Text(
+                                text = if (isAvailable) "Available" else "Unavailable",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = statusColor,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                            )
+                        }
+                    }
+                    Text(
+                        text = bestServer?.let { "${it.city} · ${it.endpoint}" }
+                            ?: "${country.region} · No operational ${country.name} server provisioned yet",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+
+            if (bestServer != null) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Text(
+                        text = "Ping: ${bestServer.measuredPingMs?.let { "$it ms" } ?: "Tap refresh"}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = ElectricCyan
+                    )
+                    LinearProgressIndicator(
+                        progress = { (loadPercent / 100f).coerceIn(0f, 1f) },
+                        color = when {
+                            loadPercent < 50 -> EmeraldConnected
+                            loadPercent < 80 -> AmberWarning
+                            else -> CoralError
+                        },
+                        trackColor = ObsidianBorder,
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(6.dp)
+                            .clip(RoundedCornerShape(4.dp))
+                    )
+                    Text(
+                        text = "$loadPercent% load",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                Button(
+                    onClick = { onConnect(bestServer) },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = if (isSelected) EmeraldConnected else ElectricCyan
+                    ),
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp)
+                        .testTag("connect_region_${country.code.lowercase()}_button")
+                ) {
+                    Text(
+                        text = if (isSelected) "Connect · ${country.name}" else "Connect to ${country.name}",
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            } else {
+                OutlinedButton(
+                    onClick = onConfigure,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp)
+                        .testTag("configure_region_${country.code.lowercase()}_button")
+                ) {
+                    Text(
+                        text = "Add ${country.name} WireGuard Server (.conf)",
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
 private fun CountryCard(
     country: CountryInfo,
     servers: List<VpnServer>,
@@ -317,6 +509,7 @@ private fun CountryCard(
     expanded: Boolean,
     onToggleExpand: () -> Unit,
     onSelectServer: (VpnServer) -> Unit,
+    onConnectServer: (VpnServer) -> Unit,
     onDeleteCustomServer: (String) -> Unit
 ) {
     val bestPing = servers.mapNotNull { it.measuredPingMs }.minOrNull()
@@ -483,6 +676,16 @@ private fun CountryCard(
                                                 color = ElectricCyan
                                             )
                                         }
+                                    }
+
+                                    Button(
+                                        onClick = { onConnectServer(server) },
+                                        colors = ButtonDefaults.buttonColors(containerColor = ElectricCyan),
+                                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                        shape = RoundedCornerShape(10.dp),
+                                        modifier = Modifier.height(36.dp)
+                                    ) {
+                                        Text("Connect", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.SemiBold)
                                     }
 
                                     if (server.isCustom) {

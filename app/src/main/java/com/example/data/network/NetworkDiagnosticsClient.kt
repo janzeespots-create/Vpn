@@ -3,9 +3,11 @@ package com.example.data.network
 import android.content.Context
 import android.net.ConnectivityManager
 import android.net.LinkProperties
+import com.example.domain.model.CountryCatalog
 import com.example.domain.model.DiagnosticsReport
 import com.example.domain.model.ReputationReport
 import com.example.domain.model.ReputationStatus
+import com.example.domain.model.VerifiedExitGeo
 import com.example.domain.model.VpnConnectionState
 import com.example.domain.model.VpnServer
 import kotlinx.coroutines.Dispatchers
@@ -56,6 +58,91 @@ object NetworkDiagnosticsClient {
         }.getOrNull()
 
         ipv4 to ipv6
+    }
+
+    /**
+     * Verifies live tunnel connectivity and resolves the actual public exit IP and country
+     * via trusted HTTPS geolocation providers (ipwho.is with fallback to ipapi.co).
+     * Returns null if tunnel routing has no working internet egress.
+     */
+    suspend fun verifyTunnelExitGeolocation(): VerifiedExitGeo? = withContext(Dispatchers.IO) {
+        // Primary: ipwho.is (returns caller IP, country_code, country, city, ASN)
+        val primary = runCatching {
+            val req = Request.Builder()
+                .url("https://ipwho.is/")
+                .header("Accept", "application/json")
+                .build()
+            httpClient.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return@use null
+                val json = JSONObject(resp.body?.string().orEmpty())
+                if (!json.optBoolean("success", false)) return@use null
+                val ip = json.optString("ip").trim()
+                val cc = json.optString("country_code").trim().uppercase()
+                if (ip.isBlank() || cc.isBlank()) return@use null
+                val conn = json.optJSONObject("connection")
+                val asnNum = conn?.optLong("asn", 0L) ?: 0L
+                val countryName = json.optString("country").trim()
+                    .ifBlank { CountryCatalog.byCode(cc).name }
+                VerifiedExitGeo(
+                    ip = ip,
+                    countryCode = cc,
+                    countryName = countryName,
+                    city = json.optString("city").trim().ifBlank { countryName },
+                    asn = if (asnNum > 0L) "AS$asnNum" else "",
+                    organization = conn?.optString("org").orEmpty().ifBlank { conn?.optString("isp").orEmpty() }
+                )
+            }
+        }.getOrNull()
+        if (primary != null) return@withContext primary
+
+        // Fallback: ipapi.co/json/
+        val secondary = runCatching {
+            val req = Request.Builder()
+                .url("https://ipapi.co/json/")
+                .header("Accept", "application/json")
+                .build()
+            httpClient.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return@use null
+                val json = JSONObject(resp.body?.string().orEmpty())
+                val ip = json.optString("ip").trim()
+                val cc = json.optString("country_code").trim().uppercase()
+                if (ip.isBlank() || cc.isBlank()) return@use null
+                val countryName = json.optString("country_name").trim()
+                    .ifBlank { CountryCatalog.byCode(cc).name }
+                VerifiedExitGeo(
+                    ip = ip,
+                    countryCode = cc,
+                    countryName = countryName,
+                    city = json.optString("city").trim().ifBlank { countryName },
+                    asn = json.optString("asn").trim(),
+                    organization = json.optString("org").trim()
+                )
+            }
+        }.getOrNull()
+        if (secondary != null) return@withContext secondary
+
+        // Last-resort IPv4 connectivity verification via ipify + cloudflare trace
+        val fallbackIp = fetchPublicIps().first ?: return@withContext null
+        val traceCountry = runCatching {
+            val req = Request.Builder().url("https://www.cloudflare.com/cdn-cgi/trace").build()
+            httpClient.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return@use ""
+                resp.body?.string().orEmpty().lines()
+                    .firstOrNull { it.startsWith("loc=") }
+                    ?.substringAfter("loc=")
+                    ?.trim()
+                    ?.uppercase()
+                    .orEmpty()
+            }
+        }.getOrDefault("")
+        val cc = traceCountry.ifBlank { "UN" }
+        val info = CountryCatalog.byCode(cc)
+        VerifiedExitGeo(
+            ip = fallbackIp,
+            countryCode = cc,
+            countryName = if (cc == "UN") "Verified Tunnel" else info.name,
+            city = if (cc == "UN") "Encrypted Exit" else info.name
+        )
     }
 
     /**

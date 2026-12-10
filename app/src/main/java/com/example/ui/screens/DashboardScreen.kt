@@ -6,6 +6,8 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -29,6 +31,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.ArrowDownward
 import androidx.compose.material.icons.filled.ArrowUpward
@@ -36,13 +39,14 @@ import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.DataUsage
+import androidx.compose.material.icons.filled.FileOpen
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.Link
-import androidx.compose.material.icons.filled.OpenInNew
 import androidx.compose.material.icons.filled.Public
 import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material.icons.filled.Timer
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -103,11 +107,30 @@ fun DashboardScreen(
     onOpenDiagnostics: () -> Unit,
     onOpenSettings: () -> Unit,
     onAutoProvision: () -> Unit,
-    onSaveCustomServer: (String, String, String, String, String, String, String, String, String, Int) -> Unit
+    onImportUsConf: (rawConfText: String, fileName: String?) -> Unit,
+    onSaveCustomServer: (String, String, String, String, String, String, String, String, String, Int, String) -> Unit
 ) {
     val context = LocalContext.current
     var showAddDialog by remember { mutableStateOf(false) }
     var copiedPublicKey by remember { mutableStateOf(false) }
+
+    val directUsConfPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            runCatching {
+                context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }
+            }.onSuccess { rawText ->
+                if (!rawText.isNullOrBlank()) {
+                    onImportUsConf(rawText, uri.lastPathSegment)
+                } else {
+                    Toast.makeText(context, "Selected .conf file is empty", Toast.LENGTH_SHORT).show()
+                }
+            }.onFailure {
+                Toast.makeText(context, "Could not read selected .conf file", Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
 
     val connectionState = uiState.connectionState
     val telemetry = uiState.telemetry
@@ -115,8 +138,13 @@ fun DashboardScreen(
     val tier = SubscriptionTier.fromRaw(uiState.userProfile.subscriptionTier)
 
     val (statusText, statusColor) = when (connectionState) {
-        is VpnConnectionState.Connected -> "PROTECTED · ENCRYPTED TUNNEL" to EmeraldConnected
-        is VpnConnectionState.Connecting -> "ESTABLISHING WIREGUARD HANDSHAKE…" to ElectricCyan
+        is VpnConnectionState.Connected -> {
+            val verifiedCountry = connectionState.verifiedCountryName
+                ?: telemetry.verifiedCountryName
+                ?: connectionState.server.countryName
+            "CONNECTED · ${verifiedCountry.uppercase()}" to EmeraldConnected
+        }
+        is VpnConnectionState.Connecting -> connectionState.statusDetail.uppercase() to ElectricCyan
         is VpnConnectionState.Reconnecting -> "RECONNECTING (ATTEMPT ${connectionState.attempt})…" to AmberWarning
         is VpnConnectionState.Error -> "CONNECTION ERROR" to CoralError
         VpnConnectionState.Disconnected -> "UNPROTECTED · DISCONNECTED" to MaterialTheme.colorScheme.onSurfaceVariant
@@ -246,11 +274,24 @@ fun DashboardScreen(
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onErrorContainer
                         )
-                        OutlinedButton(
-                            onClick = onOpenDiagnostics,
-                            modifier = Modifier.align(Alignment.End)
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End)
                         ) {
-                            Text("Open Diagnostics")
+                            OutlinedButton(
+                                onClick = onOpenDiagnostics,
+                                shape = RoundedCornerShape(12.dp)
+                            ) {
+                                Text("Diagnostics")
+                            }
+                            Button(
+                                onClick = onConnectClick,
+                                colors = ButtonDefaults.buttonColors(containerColor = ElectricCyan),
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier.testTag("retry_connect_button")
+                            ) {
+                                Text("Retry", fontWeight = FontWeight.SemiBold)
+                            }
                         }
                     }
                 }
@@ -408,18 +449,73 @@ fun DashboardScreen(
                                 color = ElectricCyan
                             )
                         }
-                        if (selected.id == PinnedUsServerConfig.PINNED_US_SERVER_ID) {
+                        if (selected.id == PinnedUsServerConfig.PINNED_US_SERVER_ID ||
+                            (selected.isCustom && selected.countryCode.equals("US", ignoreCase = true))
+                        ) {
                             Text(
-                                text = "Permanent US WireGuard server bundled in this APK — routes through United States from any country.",
+                                text = "Dedicated United States WireGuard server saved permanently — Connect routes through US from India or any country.",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = EmeraldConnected
                             )
                         } else if (selected.id == CloudflareWarpProvisioner.AUTO_SERVER_ID) {
                             Text(
-                                text = "Global Anycast edge (routes via nearest local datacenter). To lock exit IP to United States from India or abroad, bundle a US WireGuard server in Secrets or import a US .conf.",
+                                text = if (selected.countryCode != "US") {
+                                    "Free Anycast edge routes through ${selected.countryName}. Import a free US WireGuard .conf (Proton VPN Free or US VPS) below to lock your VPN to United States."
+                                } else {
+                                    "Global Anycast edge uses your nearest datacenter. Import a US WireGuard .conf or add a dedicated US server below to guarantee United States IP from India or abroad."
+                                },
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Button(
+                                    onClick = { directUsConfPicker.launch(arrayOf("*/*")) },
+                                    colors = ButtonDefaults.buttonColors(containerColor = ElectricCyan),
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(48.dp)
+                                        .testTag("import_us_wireguard_button")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.FileOpen,
+                                        contentDescription = "Import US WireGuard .conf file",
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text(
+                                        text = "US .conf",
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                OutlinedButton(
+                                    onClick = { showAddDialog = true },
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(48.dp)
+                                        .testTag("add_dedicated_us_server_button")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.Add,
+                                        contentDescription = "Add dedicated US WireGuard server",
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Text(
+                                        text = "Add US Server",
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
                         }
                     }
                 } else if (uiState.isProvisioningAutoNode) {
@@ -786,7 +882,7 @@ private fun HomeLinkCard(
                         .testTag(openButtonTestTag)
                 ) {
                     Icon(
-                        imageVector = Icons.Filled.OpenInNew,
+                        imageVector = Icons.AutoMirrored.Filled.OpenInNew,
                         contentDescription = "Open $title in browser",
                         tint = ElectricCyan,
                         modifier = Modifier.size(18.dp)

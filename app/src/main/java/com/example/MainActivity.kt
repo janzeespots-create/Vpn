@@ -1,8 +1,10 @@
 package com.example
 
 import android.app.Activity
+import android.graphics.Color
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -48,6 +50,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.ViewModelProvider.AndroidViewModelFactory.Companion.APPLICATION_KEY
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -90,7 +93,7 @@ private data class NavDestination(
 
 private val TopLevelDestinations = listOf(
     NavDestination(ROUTE_DASHBOARD, "VPN", Icons.Filled.Shield, Icons.Outlined.Shield),
-    NavDestination(ROUTE_SERVERS, "Countries", Icons.Filled.Language, Icons.Outlined.Language),
+    NavDestination(ROUTE_SERVERS, "Servers", Icons.Filled.Language, Icons.Outlined.Language),
     NavDestination(ROUTE_DIAGNOSTICS, "Inspect", Icons.Filled.NetworkCheck, Icons.Outlined.NetworkCheck),
     NavDestination(ROUTE_MEMBERSHIP, "Plans", Icons.Filled.WorkspacePremium, Icons.Outlined.WorkspacePremium),
     NavDestination(ROUTE_SETTINGS, "Settings", Icons.Filled.Settings, Icons.Outlined.Settings)
@@ -99,7 +102,10 @@ private val TopLevelDestinations = listOf(
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        enableEdgeToEdge()
+        enableEdgeToEdge(
+            statusBarStyle = SystemBarStyle.dark(Color.TRANSPARENT),
+            navigationBarStyle = SystemBarStyle.dark(Color.TRANSPARENT)
+        )
         setContent {
             AegisApp()
         }
@@ -129,21 +135,26 @@ private fun AegisApp() {
     val navController = rememberNavController()
     val snackbarHostState = remember { SnackbarHostState() }
 
+    val pendingServerToConnect = remember { androidx.compose.runtime.mutableStateOf<com.example.domain.model.VpnServer?>(null) }
+
     // Android VpnService system consent launcher
     val vpnConsentLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.StartActivityForResult()
     ) { result ->
+        val target = pendingServerToConnect.value
+        pendingServerToConnect.value = null
         if (result.resultCode == Activity.RESULT_OK) {
-            viewModel.connectSelectedServer()
+            viewModel.connectSelectedServer(explicitServer = target)
         }
     }
 
-    val requestConnect: () -> Unit = {
+    val requestConnect: (com.example.domain.model.VpnServer?) -> Unit = { explicitServer ->
         val consentIntent = WireGuardEngine.prepareVpnConsentIntent(context)
         if (consentIntent != null) {
+            pendingServerToConnect.value = explicitServer
             vpnConsentLauncher.launch(consentIntent)
         } else {
-            viewModel.connectSelectedServer()
+            viewModel.connectSelectedServer(explicitServer = explicitServer)
         }
     }
 
@@ -207,7 +218,15 @@ private fun AegisApp() {
                                             contentDescription = dest.label
                                         )
                                     },
-                                    label = { Text(dest.label) },
+                                    label = {
+                                        Text(
+                                            text = dest.label,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            maxLines = 1,
+                                            softWrap = false,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    },
                                     modifier = Modifier.testTag("nav_${dest.route}")
                                 )
                             }
@@ -236,7 +255,15 @@ private fun AegisApp() {
                                             contentDescription = dest.label
                                         )
                                     },
-                                    label = { Text(dest.label) },
+                                    label = {
+                                        Text(
+                                            text = dest.label,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            maxLines = 1,
+                                            softWrap = false,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    },
                                     modifier = Modifier.testTag("nav_${dest.route}")
                                 )
                             }
@@ -251,13 +278,14 @@ private fun AegisApp() {
                             composable(ROUTE_DASHBOARD) {
                                 DashboardScreen(
                                     uiState = uiState,
-                                    onConnectClick = requestConnect,
+                                    onConnectClick = { requestConnect(null) },
                                     onDisconnectClick = viewModel::disconnect,
                                     onOpenServers = { navigateTab(ROUTE_SERVERS) },
                                     onSmartSelect = viewModel::applySmartSelection,
                                     onOpenDiagnostics = { navigateTab(ROUTE_DIAGNOSTICS) },
                                     onOpenSettings = { navigateTab(ROUTE_SETTINGS) },
                                     onAutoProvision = viewModel::autoProvisionDefaultNode,
+                                    onImportUsConf = viewModel::importUsWireGuardConf,
                                     onSaveCustomServer = viewModel::addCustomWireGuardServer
                                 )
                             }
@@ -267,6 +295,10 @@ private fun AegisApp() {
                                     onSelectServer = { server ->
                                         viewModel.selectServer(server)
                                         navigateTab(ROUTE_DASHBOARD)
+                                    },
+                                    onConnectServer = { server ->
+                                        navigateTab(ROUTE_DASHBOARD)
+                                        requestConnect(server)
                                     },
                                     onSmartSelect = {
                                         viewModel.applySmartSelection()
