@@ -1,0 +1,199 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isOwner(userId) {
+      return request.auth != null && request.auth.uid == userId;
+    }
+
+    function isAdmin() {
+      return request.auth != null && (
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid)) ||
+        (request.auth.token.email == 'aminasahab87@gmail.com' &&
+         request.auth.token.email_verified == true)
+      );
+    }
+
+    match /admins/{userId} {
+      allow get: if isOwner(userId) || isAdmin();
+      allow list, create, update, delete: if false;
+    }
+
+    match /users/{userId} {
+      function validUser(d) {
+        return d.userId == userId &&
+               d.displayName is string && d.displayName.size() > 0 && d.displayName.size() <= 80 &&
+               d.autoConnect is bool &&
+               d.killSwitch is bool &&
+               d.dnsProtection is bool &&
+               d.ipv6Protection is bool &&
+               d.dnsProvider in ['CLOUDFLARE', 'QUAD9', 'MULLVAD', 'CUSTOM'] &&
+               d.protocol == 'WIREGUARD' &&
+               d.language is string && d.language.size() <= 16 &&
+               d.darkTheme is bool &&
+               d.notificationsEnabled is bool &&
+               d.subscriptionTier in ['FREE', 'PREMIUM'] &&
+               (!('customDns' in d) || (d.customDns is string && d.customDns.size() <= 64)) &&
+               (!('preferredCountryCode' in d) || (d.preferredCountryCode is string && d.preferredCountryCode.size() <= 4)) &&
+               (!('backendApiUrl' in d) || (d.backendApiUrl is string && d.backendApiUrl.size() <= 256)) &&
+               (!('dedicatedIp' in d) || (d.dedicatedIp is string && d.dedicatedIp.size() <= 64)) &&
+               d.createdAt is timestamp && d.createdAt <= request.time &&
+               d.updatedAt is timestamp && d.updatedAt <= request.time;
+      }
+
+      allow get: if isOwner(userId) || isAdmin();
+      allow list: if isAdmin();
+
+      allow create: if isOwner(userId) &&
+                       request.resource.data.subscriptionTier == 'FREE' &&
+                       !('dedicatedIp' in request.resource.data) &&
+                       request.resource.data.keys().hasOnly([
+                         'userId', 'displayName', 'autoConnect', 'killSwitch',
+                         'dnsProtection', 'ipv6Protection', 'dnsProvider', 'customDns',
+                         'protocol', 'language', 'darkTheme', 'notificationsEnabled',
+                         'preferredCountryCode', 'backendApiUrl', 'subscriptionTier',
+                         'createdAt', 'updatedAt'
+                       ]) &&
+                       validUser(request.resource.data);
+
+      allow update: if validUser(request.resource.data) &&
+                       request.resource.data.createdAt == resource.data.createdAt &&
+                       request.resource.data.keys().hasOnly([
+                         'userId', 'displayName', 'autoConnect', 'killSwitch',
+                         'dnsProtection', 'ipv6Protection', 'dnsProvider', 'customDns',
+                         'protocol', 'language', 'darkTheme', 'notificationsEnabled',
+                         'preferredCountryCode', 'backendApiUrl', 'subscriptionTier',
+                         'dedicatedIp', 'createdAt', 'updatedAt'
+                       ]) && (
+                         (isAdmin() &&
+                          request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+                            'displayName', 'subscriptionTier', 'dedicatedIp', 'updatedAt'
+                          ])) ||
+                         (isOwner(userId) &&
+                          request.resource.data.subscriptionTier == resource.data.subscriptionTier &&
+                          request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+                            'displayName', 'autoConnect', 'killSwitch', 'dnsProtection',
+                            'ipv6Protection', 'dnsProvider', 'customDns', 'protocol',
+                            'language', 'darkTheme', 'notificationsEnabled',
+                            'preferredCountryCode', 'backendApiUrl', 'updatedAt'
+                          ]))
+                       );
+
+      allow delete: if isOwner(userId) || isAdmin();
+
+      match /custom_servers/{serverId} {
+        function validCustomServer(d) {
+          return d.userId == userId &&
+                 d.label is string && d.label.size() > 0 && d.label.size() <= 80 &&
+                 d.countryCode is string && d.countryCode.size() >= 2 && d.countryCode.size() <= 4 &&
+                 d.countryName is string && d.countryName.size() <= 64 &&
+                 d.city is string && d.city.size() <= 64 &&
+                 d.endpoint is string && d.endpoint.size() >= 5 && d.endpoint.size() <= 128 &&
+                 d.publicKey is string && d.publicKey.size() >= 40 && d.publicKey.size() <= 64 &&
+                 d.interfaceAddress is string && d.interfaceAddress.size() <= 64 &&
+                 d.allowedIps is string && d.allowedIps.size() <= 128 &&
+                 d.dnsServers is string && d.dnsServers.size() <= 128 &&
+                 d.mtu is int && d.mtu >= 1280 && d.mtu <= 1500 &&
+                 d.persistentKeepalive is int && d.persistentKeepalive >= 0 && d.persistentKeepalive <= 120 &&
+                 d.createdAt is timestamp && d.createdAt <= request.time &&
+                 d.updatedAt is timestamp && d.updatedAt <= request.time;
+        }
+
+        allow read, delete: if isOwner(userId);
+
+        allow create: if isOwner(userId) &&
+                         request.resource.data.keys().hasOnly([
+                           'userId', 'label', 'countryCode', 'countryName', 'city',
+                           'endpoint', 'publicKey', 'interfaceAddress', 'allowedIps',
+                           'dnsServers', 'mtu', 'persistentKeepalive', 'createdAt', 'updatedAt'
+                         ]) &&
+                         validCustomServer(request.resource.data);
+
+        allow update: if isOwner(userId) &&
+                         validCustomServer(request.resource.data) &&
+                         request.resource.data.createdAt == resource.data.createdAt &&
+                         request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+                           'label', 'countryCode', 'countryName', 'city',
+                           'endpoint', 'publicKey', 'interfaceAddress', 'allowedIps',
+                           'dnsServers', 'mtu', 'persistentKeepalive', 'updatedAt'
+                         ]);
+      }
+
+      match /diagnostic_logs/{logId} {
+        allow read, delete: if isOwner(userId) || isAdmin();
+
+        allow create: if isOwner(userId) &&
+                         request.resource.data.keys().hasOnly([
+                           'userId', 'serverId', 'serverLabel', 'eventType',
+                           'publicIp', 'dnsLeakSafe', 'ipv6LeakSafe', 'latencyMs',
+                           'reputationStatus', 'message', 'createdAt'
+                         ]) &&
+                         request.resource.data.userId == userId &&
+                         request.resource.data.serverId is string &&
+                         request.resource.data.serverLabel is string &&
+                         request.resource.data.eventType in ['DIAGNOSTIC', 'CONNECTION_ERROR', 'REPUTATION_CHECK'] &&
+                         request.resource.data.publicIp is string &&
+                         request.resource.data.dnsLeakSafe is bool &&
+                         request.resource.data.ipv6LeakSafe is bool &&
+                         request.resource.data.latencyMs is int &&
+                         request.resource.data.reputationStatus in ['CLEAN', 'MODERATE', 'FLAGGED', 'UNVERIFIED'] &&
+                         request.resource.data.message is string && request.resource.data.message.size() <= 500 &&
+                         request.resource.data.createdAt is timestamp && request.resource.data.createdAt <= request.time;
+
+        allow update: if false;
+      }
+    }
+
+    match /vpn_servers/{serverId} {
+      function validVpnServer(d) {
+        return d.countryCode is string && d.countryCode.size() >= 2 && d.countryCode.size() <= 4 &&
+               d.countryName is string && d.countryName.size() <= 64 &&
+               d.city is string && d.city.size() <= 64 &&
+               d.hostname is string && d.hostname.size() <= 128 &&
+               d.endpoint is string && d.endpoint.size() >= 5 && d.endpoint.size() <= 128 &&
+               d.publicKey is string && d.publicKey.size() >= 40 && d.publicKey.size() <= 64 &&
+               d.allowedIps is string && d.allowedIps.size() <= 128 &&
+               d.dnsServers is string && d.dnsServers.size() <= 128 &&
+               d.mtu is int && d.mtu >= 1280 && d.mtu <= 1500 &&
+               d.tier in ['FREE', 'PREMIUM'] &&
+               d.dedicatedIp is bool &&
+               d.operational is bool &&
+               d.serverLoad is int && d.serverLoad >= 0 && d.serverLoad <= 100 &&
+               d.uptimePercent is int && d.uptimePercent >= 0 && d.uptimePercent <= 100 &&
+               d.reputationScore is int && d.reputationScore >= 0 && d.reputationScore <= 100 &&
+               d.reputationStatus in ['CLEAN', 'MODERATE', 'FLAGGED', 'UNVERIFIED'] &&
+               d.asnType is string && d.asnType.size() <= 64 &&
+               d.createdAt is timestamp && d.createdAt <= request.time &&
+               d.updatedAt is timestamp && d.updatedAt <= request.time;
+      }
+
+      allow read: if request.auth != null && (resource.data.operational == true || isAdmin());
+
+      allow create: if isAdmin() &&
+                       request.resource.data.keys().hasOnly([
+                         'countryCode', 'countryName', 'city', 'hostname', 'endpoint',
+                         'publicKey', 'allowedIps', 'dnsServers', 'mtu', 'tier',
+                         'dedicatedIp', 'operational', 'serverLoad', 'uptimePercent',
+                         'reputationScore', 'reputationStatus', 'asnType',
+                         'createdAt', 'updatedAt'
+                       ]) &&
+                       validVpnServer(request.resource.data);
+
+      allow update: if isAdmin() &&
+                       validVpnServer(request.resource.data) &&
+                       request.resource.data.createdAt == resource.data.createdAt &&
+                       request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+                         'countryCode', 'countryName', 'city', 'hostname', 'endpoint',
+                         'publicKey', 'allowedIps', 'dnsServers', 'mtu', 'tier',
+                         'dedicatedIp', 'operational', 'serverLoad', 'uptimePercent',
+                         'reputationScore', 'reputationStatus', 'asnType', 'updatedAt'
+                       ]);
+
+      allow delete: if isAdmin();
+    }
+  }
+}

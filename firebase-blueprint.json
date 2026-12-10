@@ -1,0 +1,395 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Authenticated VPN user preferences, privacy toggles, and server-controlled membership entitlements.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Firebase Auth UID of the owning user."
+        },
+        "displayName": {
+          "type": "string",
+          "description": "Display name shown in account settings."
+        },
+        "autoConnect": {
+          "type": "boolean",
+          "description": "Automatically initiate VPN connection on app start or untrusted networks."
+        },
+        "killSwitch": {
+          "type": "boolean",
+          "description": "App-level kill switch and OS Always-On VPN enforcement flag."
+        },
+        "dnsProtection": {
+          "type": "boolean",
+          "description": "Route DNS exclusively through configured privacy DNS resolvers inside the tunnel."
+        },
+        "ipv6Protection": {
+          "type": "boolean",
+          "description": "Prevent IPv6 traffic leaks outside the WireGuard tunnel."
+        },
+        "dnsProvider": {
+          "type": "string",
+          "enum": ["CLOUDFLARE", "QUAD9", "MULLVAD", "CUSTOM"],
+          "description": "Selected secure DNS resolver provider."
+        },
+        "customDns": {
+          "type": "string",
+          "description": "Optional custom DNS IP address when dnsProvider is CUSTOM."
+        },
+        "protocol": {
+          "type": "string",
+          "enum": ["WIREGUARD"],
+          "description": "Active VPN tunneling protocol."
+        },
+        "language": {
+          "type": "string",
+          "description": "Preferred UI language code (e.g. en, es, fr, de, ar, ja)."
+        },
+        "darkTheme": {
+          "type": "boolean",
+          "description": "Dark theme preference."
+        },
+        "notificationsEnabled": {
+          "type": "boolean",
+          "description": "Enable persistent tunnel status and connection alert notifications."
+        },
+        "preferredCountryCode": {
+          "type": "string",
+          "description": "Optional ISO-3166 alpha-2 country preference for Smart Server Selection."
+        },
+        "backendApiUrl": {
+          "type": "string",
+          "description": "Optional self-hosted Aegis VPN backend API base URL."
+        },
+        "subscriptionTier": {
+          "type": "string",
+          "enum": ["FREE", "PREMIUM"],
+          "description": "Membership tier controlled exclusively by backend/admin verification."
+        },
+        "dedicatedIp": {
+          "type": "string",
+          "description": "Optional dedicated IP assigned to Premium accounts by backend/admin."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp set on creation via FieldValue.serverTimestamp()."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp updated via FieldValue.serverTimestamp()."
+        }
+      },
+      "required": [
+        "userId",
+        "displayName",
+        "autoConnect",
+        "killSwitch",
+        "dnsProtection",
+        "ipv6Protection",
+        "dnsProvider",
+        "protocol",
+        "language",
+        "darkTheme",
+        "notificationsEnabled",
+        "subscriptionTier",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "VpnServerRecord": {
+      "title": "VpnServerRecord",
+      "description": "Admin-managed operational WireGuard VPN server metadata (never contains private keys).",
+      "type": "object",
+      "properties": {
+        "countryCode": {
+          "type": "string",
+          "description": "ISO-3166 alpha-2 country code (e.g. US, GB, DE)."
+        },
+        "countryName": {
+          "type": "string",
+          "description": "Human-readable country name."
+        },
+        "city": {
+          "type": "string",
+          "description": "Server city location."
+        },
+        "hostname": {
+          "type": "string",
+          "description": "Server hostname identifier."
+        },
+        "endpoint": {
+          "type": "string",
+          "description": "WireGuard UDP host:port endpoint."
+        },
+        "publicKey": {
+          "type": "string",
+          "description": "WireGuard server Curve25519 Base64 public key."
+        },
+        "allowedIps": {
+          "type": "string",
+          "description": "Allowed IP CIDR ranges routed through tunnel."
+        },
+        "dnsServers": {
+          "type": "string",
+          "description": "Comma-separated DNS resolver IPs."
+        },
+        "mtu": {
+          "type": "integer",
+          "description": "Tunnel MTU size (1280 to 1500)."
+        },
+        "tier": {
+          "type": "string",
+          "enum": ["FREE", "PREMIUM"],
+          "description": "Minimum membership tier required."
+        },
+        "dedicatedIp": {
+          "type": "boolean",
+          "description": "Whether server supports dedicated IP allocation."
+        },
+        "operational": {
+          "type": "boolean",
+          "description": "Whether the server is currently operational and accepting peers."
+        },
+        "serverLoad": {
+          "type": "integer",
+          "description": "Reported server utilization percentage (0-100)."
+        },
+        "uptimePercent": {
+          "type": "integer",
+          "description": "Reported 30-day availability percentage (0-100)."
+        },
+        "reputationScore": {
+          "type": "integer",
+          "description": "Legitimate IP reputation score (0-100, higher is cleaner)."
+        },
+        "reputationStatus": {
+          "type": "string",
+          "enum": ["CLEAN", "MODERATE", "FLAGGED", "UNVERIFIED"],
+          "description": "Current IP reputation classification."
+        },
+        "asnType": {
+          "type": "string",
+          "description": "Network classification (e.g. DATACENTER, HOSTING, ISP, UNKNOWN)."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp set via FieldValue.serverTimestamp()."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp updated via FieldValue.serverTimestamp()."
+        }
+      },
+      "required": [
+        "countryCode",
+        "countryName",
+        "city",
+        "hostname",
+        "endpoint",
+        "publicKey",
+        "allowedIps",
+        "dnsServers",
+        "mtu",
+        "tier",
+        "dedicatedIp",
+        "operational",
+        "serverLoad",
+        "uptimePercent",
+        "reputationScore",
+        "reputationStatus",
+        "asnType",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "CustomServerRecord": {
+      "title": "CustomServerRecord",
+      "description": "User-configured WireGuard endpoint metadata (client private keys stay strictly in Android Keystore).",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Owning Firebase Auth UID."
+        },
+        "label": {
+          "type": "string",
+          "description": "User-defined profile label."
+        },
+        "countryCode": {
+          "type": "string",
+          "description": "ISO country code."
+        },
+        "countryName": {
+          "type": "string",
+          "description": "Country display name."
+        },
+        "city": {
+          "type": "string",
+          "description": "Server city."
+        },
+        "endpoint": {
+          "type": "string",
+          "description": "WireGuard UDP host:port endpoint."
+        },
+        "publicKey": {
+          "type": "string",
+          "description": "Remote WireGuard peer public key."
+        },
+        "interfaceAddress": {
+          "type": "string",
+          "description": "Client tunnel interface CIDR address (e.g. 10.66.66.2/32)."
+        },
+        "allowedIps": {
+          "type": "string",
+          "description": "Routed CIDR ranges."
+        },
+        "dnsServers": {
+          "type": "string",
+          "description": "Comma-separated DNS servers."
+        },
+        "mtu": {
+          "type": "integer",
+          "description": "MTU size (1280 to 1500)."
+        },
+        "persistentKeepalive": {
+          "type": "integer",
+          "description": "WireGuard keepalive interval in seconds (0 to 120)."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp set via FieldValue.serverTimestamp()."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp updated via FieldValue.serverTimestamp()."
+        }
+      },
+      "required": [
+        "userId",
+        "label",
+        "countryCode",
+        "countryName",
+        "city",
+        "endpoint",
+        "publicKey",
+        "interfaceAddress",
+        "allowedIps",
+        "dnsServers",
+        "mtu",
+        "persistentKeepalive",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "DiagnosticLogRecord": {
+      "title": "DiagnosticLogRecord",
+      "description": "Connection diagnostic test result or tunnel error log for user troubleshooting.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Owning user UID."
+        },
+        "serverId": {
+          "type": "string",
+          "description": "Associated server identifier."
+        },
+        "serverLabel": {
+          "type": "string",
+          "description": "Human-readable server label."
+        },
+        "eventType": {
+          "type": "string",
+          "enum": ["DIAGNOSTIC", "CONNECTION_ERROR", "REPUTATION_CHECK"],
+          "description": "Category of diagnostic record."
+        },
+        "publicIp": {
+          "type": "string",
+          "description": "Observed external IP at time of check."
+        },
+        "dnsLeakSafe": {
+          "type": "boolean",
+          "description": "Whether DNS protection check passed."
+        },
+        "ipv6LeakSafe": {
+          "type": "boolean",
+          "description": "Whether IPv6 leak check passed."
+        },
+        "latencyMs": {
+          "type": "integer",
+          "description": "Measured latency in milliseconds (-1 if unreachable)."
+        },
+        "reputationStatus": {
+          "type": "string",
+          "enum": ["CLEAN", "MODERATE", "FLAGGED", "UNVERIFIED"],
+          "description": "Observed IP reputation status."
+        },
+        "message": {
+          "type": "string",
+          "description": "Summary diagnostic message or error explanation."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp set via FieldValue.serverTimestamp()."
+        }
+      },
+      "required": [
+        "userId",
+        "serverId",
+        "serverLabel",
+        "eventType",
+        "publicIp",
+        "dnsLeakSafe",
+        "ipv6LeakSafe",
+        "latencyMs",
+        "reputationStatus",
+        "message",
+        "createdAt"
+      ]
+    },
+    "AdminRecord": {
+      "title": "AdminRecord",
+      "description": "Server-managed administrator role record.",
+      "type": "object",
+      "properties": {
+        "role": {
+          "type": "string",
+          "enum": ["ADMIN"],
+          "description": "Role marker."
+        }
+      },
+      "required": ["role"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Per-user VPN preferences and backend-verified subscription state."
+    },
+    "/vpn_servers/{serverId}": {
+      "schema": { "$ref": "#/entities/VpnServerRecord" },
+      "description": "Global registry of operational WireGuard VPN servers managed by admins."
+    },
+    "/users/{userId}/custom_servers/{serverId}": {
+      "schema": { "$ref": "#/entities/CustomServerRecord" },
+      "description": "User-imported WireGuard endpoint configurations."
+    },
+    "/users/{userId}/diagnostic_logs/{logId}": {
+      "schema": { "$ref": "#/entities/DiagnosticLogRecord" },
+      "description": "User-scoped connection diagnostics and error events."
+    },
+    "/admins/{userId}": {
+      "schema": { "$ref": "#/entities/AdminRecord" },
+      "description": "Trusted admin role lookup collection."
+    }
+  }
+}

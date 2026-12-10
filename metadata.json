@@ -1,0 +1,6 @@
+{
+  "name": "Aegis VPN",
+  "description": "Global WireGuard Android VPN with IP reputation monitoring, DNS/IPv6 leak protection, diagnostics, smart server selection, backend API, and admin dashboard.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
